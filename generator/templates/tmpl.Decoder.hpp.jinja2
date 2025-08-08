@@ -1,0 +1,122 @@
+{%- macro camel(s) -%}{{- s[:1].lower() + s[1:] -}}{%- endmacro -%}
+{%- macro mname(s) -%}{{- camel(s) -}}_{%- endmacro -%}
+
+{%- macro helpers() -%}
+enum TypeLocationEnum : size_t { MESSAGE_LOC = 4, PARAMGROUP_LOC = 2 };
+
+template<typename T>
+inline T _decode(char*& start, char* end, Status& status) {
+  if (status.getStatus() != StatusEnum::PARSING) return T{};
+  if (start + sizeof(T) > end) { status.updateStatus(StatusEnum::NEED_MORE_DATA); return T{}; }
+  T v = *reinterpret_cast<T*>(start); start += sizeof(T); return v;
+}
+
+inline uint8_t _getType(char*& start, char*& end, size_t loc, Status& status){
+  if (status.getStatus() != StatusEnum::PARSING) return 0; if (start + loc + sizeof(uint8_t) > end) { status.updateStatus(StatusEnum::NEED_MORE_DATA); return 0; }
+  return *reinterpret_cast<uint8_t*>(start + loc);
+}
+
+template<typename T>
+inline void _verifyField(char*& start, char* end, T verify, Status& status){
+  if (status.getStatus() != StatusEnum::PARSING) return; if (start + sizeof(T) > end) { status.updateStatus(StatusEnum::NEED_MORE_DATA); return; }
+  T v = *reinterpret_cast<T*>(start); start += sizeof(T); if (v != verify) status.updateStatus(StatusEnum::CORRUPTED_PAYLOAD);
+}
+{%- endmacro -%}
+
+{%- macro render_members(prefix, obj) -%}
+{%- set var = mname(prefix) -%}
+{%- set firstOptional = [true] -%}
+{%- for member, details in obj.Fields.items() -%}
+  {%- set dtype = yamlData['Fields'][member]['dataType'] -%}
+  {%- if details is string and 'Enum' not in details -%}
+    {%- if 'metaData' in obj and 'hasOptional' in obj.metaData -%}
+  if ( {{mname(obj.metaData.message)}}.getGroup{{obj.metaData.hasOptional}}()[static_cast<uint8_t>({{obj.metaData.message}}BitfieldIdx::{{member|upper}})].get{{obj.metaData.message}}Bitfield() & (1 << static_cast<uint8_t>({{obj.metaData.message}}BitIdx::{{member|upper}})) ) {
+    {%- else -%}
+      {%- if firstOptional -%}
+  auto bitfields = {{var}}.getGroup{{details}}(); size_t bitfieldIdx = 0; size_t bitIdx = 0; {%- do firstOptional.pop() -%}
+      {%- endif -%}
+  bitfieldIdx = static_cast<uint8_t>({{prefix}}BitfieldIdx::{{member|upper}});
+  bitIdx = static_cast<uint8_t>({{prefix}}BitIdx::{{member|upper}});
+  if (bitfields.size() > bitfieldIdx && (bitfields[bitfieldIdx].get{{prefix}}Bitfield() & (1 << bitIdx))) {
+    {%- endif -%}
+  {%- endif -%}
+
+  {%- if details is iterable and (details is not string and details is not mapping) -%}
+  {# enum-like constrained #}
+  {{dtype}} tmp_{{member}} = _decode<{{dtype}}>(start, end, status); {{var}}.set{{member}}(static_cast<{{prefix}}::{{member}}Enum>(tmp_{{member}}));
+  {%- elif details is mapping and 'ParamGroups' in details -%}
+  {{dtype}} {{camel(member)}}Count = _decode<{{dtype}}>(start, end, status);
+  for({{dtype}} i=0;i<{{camel(member)}}Count;++i){
+    {%- if details.ParamGroups|length > 1 -%}
+    auto t = static_cast<ParamGroupTypesEnum>(_getType(start, end, TypeLocationEnum::PARAMGROUP_LOC, status)); if (status.getStatus() != StatusEnum::PARSING) return;
+      {%- for group, _ in details.ParamGroups.items() -%}
+        {%- if loop.first -%}if{%- else -%}else if{%- endif -%}(t == ParamGroupTypesEnum::{{group|upper}}){ _decodeGroup{{group}}(start, end, status); if (status.getStatus()!=StatusEnum::PARSING) return; {{var}}.setGroup{{group}}(std::move(group{{group}}_)); }
+      {%- endfor -%}
+    {%- else -%}
+      {%- for group, _ in details.ParamGroups.items() -%}
+    _decodeGroup{{group}}(start, end, status); if (status.getStatus()!=StatusEnum::PARSING) return; {{var}}.setGroup{{group}}(std::move(group{{group}}_));
+      {%- endfor -%}
+    {%- endif -%}
+  }
+  {%- elif details is string and 'Enum' in details -%}
+  _verifyField(start, end, {{details}}, status);
+  {%- elif dtype == 'char*' -%}
+  {# fixed-size char array #}
+  { const char* tmp_{{member}} = start; {{var}}.set{{member}}(tmp_{{member}}); start += StringLengthsEnum::{{member|upper}}; }
+  {%- else -%}
+  {{var}}.set{{member}}(_decode<{{dtype}}>(start, end, status));
+  {%- endif -%}
+
+  {%- if details is string and 'Enum' not in details -%}
+  }
+  {%- endif -%}
+{%- endfor -%}
+{%- endmacro -%}
+
+#pragma once
+#include "common/status.h"
+#include "common/utils.h"
+#include "Msgs.hpp"
+#include "Handler.hpp"
+#include <vector>
+#include <cstring>
+
+template <typename HandlerType>
+class Decoder {
+  {%- for group, _ in yamlData['Groups'].items() -%}
+  Group{{group}} group{{group}}_;
+  {%- endfor -%}
+  {%- for message, _ in yamlData['Messages'].items() -%}
+  {{message}} {{mname(message)}};
+  {%- endfor -%}
+
+  {{ helpers() }}
+
+  {%- for gname, g in yamlData['Groups'].items() -%}
+  inline void _decodeGroup{{gname}}(char*& start, char* end, Status& status) noexcept { if (status.getStatus()!=StatusEnum::PARSING) return; {{ render_members('Group' + gname, g) }} }
+  {%- endfor -%}
+  {%- for mnameX, m in yamlData['Messages'].items() -%}
+  inline void _decode{{mnameX}}(char*& start, char* end, Status& status) noexcept { if (status.getStatus()!=StatusEnum::PARSING) return; {{ render_members(mnameX, m) }} if (status.getStatus()==StatusEnum::PARSING) status.updateStatus(StatusEnum::COMPLETE); }
+  {%- endfor -%}
+public:
+  void decode(const std::vector<char>& hexPayload, Status& status) noexcept {
+    std::vector<char> payload(hexPayload.size()/2);
+    for(size_t i=0;i<hexPayload.size();i+=2) payload[i/2] = static_cast<char>(hexPairToByte(hexPayload[i], hexPayload[i+1]));
+    char* start = payload.data(); char* end = start + payload.size();
+    HandlerType handler; auto type = static_cast<MessagesEnum>(_getType(start, end, TypeLocationEnum::MESSAGE_LOC, status));
+    {%- for message, _ in yamlData['Messages'].items() -%}
+      {%- if loop.first -%}
+    if (type == MessagesEnum::{{message|upper}}) { _decode{{message}}(start, end, status); handler({{mname(message)}}, status); }
+      {%- else -%}
+    else if (type == MessagesEnum::{{message|upper}}) { _decode{{message}}(start, end, status); handler({{mname(message)}}, status); }
+      {%- endif -%}
+    {%- endfor -%}
+    else { status.updateStatus(StatusEnum::INVALID_MESSAGE_TYPE); handler(status); }
+  }
+
+  {%- for message, _ in yamlData['Messages'].items() -%}
+  {{message}} get{{message}}() const { return {{mname(message)}}; }
+  {%- endfor -%}
+};
+
+

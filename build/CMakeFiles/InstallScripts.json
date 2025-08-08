@@ -1,0 +1,8 @@
+{
+	"InstallScripts" : 
+	[
+		"/Users/sujal/Desktop/project3/cboe-order/NextGen-OrderProtocol/build/cmake_install.cmake",
+		"/Users/sujal/Desktop/project3/cboe-order/NextGen-OrderProtocol/build/tests/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

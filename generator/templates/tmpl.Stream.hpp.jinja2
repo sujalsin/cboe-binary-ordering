@@ -1,0 +1,48 @@
+{%- macro camel(s) -%}{{- s[:1].lower() + s[1:] -}}{%- endmacro -%}
+
+{%- macro render_members(prefix, obj) -%}
+{%- set var = camel(prefix) -%}
+{%- if 'Group' in prefix -%}
+for(size_t idx=0; idx<{{var}}.size(); ++idx){
+{%- set var = var + '[idx]' -%}
+{%- endif -%}
+  {%- for member, details in obj.Fields.items() -%}
+    {%- if yamlData['Fields'][member]['dataType'] == 'char*' -%}
+  os << "\n {{member}}: " << {{var}}.get{{member}}();
+    {%- else -%}
+  os << "\n {{member}}: " << static_cast<int>({{var}}.get{{member}}());
+      {%- if details is mapping and 'ParamGroups' in details -%}
+        {%- for group, _ in details.ParamGroups.items() -%}
+  os << {{var}}.getGroup{{group}}();
+        {%- endfor -%}
+      {%- endif -%}
+    {%- endif -%}
+  {%- endfor -%}
+{%- if 'Group' in prefix -%}
+}
+{%- endif -%}
+return os;
+{%- endmacro -%}
+
+#pragma once
+#include "Msgs.hpp"
+#include <ostream>
+#include <iomanip>
+#include <array>
+#include <vector>
+
+template<size_t length>
+inline std::ostream& operator<<(std::ostream& os, const std::array<char, length>& arr){
+  for(size_t i=0;i<length;++i){ os << std::setw(2) << std::setfill('0') << static_cast<int>(arr[i]); }
+  return os;
+}
+
+{%- for name, g in yamlData['Groups'].items() -%}
+inline std::ostream& operator<<(std::ostream& os, const std::vector<Group{{name}}>& group{{name}}){ {{ render_members('Group' + name, g) }} }
+{%- endfor -%}
+
+{%- for name, m in yamlData['Messages'].items() -%}
+inline std::ostream& operator<<(std::ostream& os, const {{name}}& {{camel(name)}}){ {{ render_members(name, m) }} }
+{%- endfor -%}
+
+

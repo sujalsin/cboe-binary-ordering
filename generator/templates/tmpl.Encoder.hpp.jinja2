@@ -1,0 +1,96 @@
+{%- macro camel(s) -%}{{- s[:1].lower() + s[1:] -}}{%- endmacro -%}
+{%- macro mname(s) -%}{{- camel(s) -}}_{%- endmacro -%}
+
+{%- macro render_base() -%}
+template <typename U>
+inline void _encode(char*& start, char* end, const U& field, Status& status) noexcept {
+  if (status.getStatus() != StatusEnum::PARSING) return;
+  if (start + sizeof(U) > end) { status.updateStatus(StatusEnum::BUFFER_OVERFLOW); return; }
+  if constexpr (std::is_enum<U>::value) { if (field == U::UNKNOWN) { status.updateStatus(StatusEnum::INVALID_OBJECT); return; } }
+  *reinterpret_cast<U*>(start) = field; start += sizeof(U); status.updateNextStart(start);
+}
+
+template <size_t len>
+inline void _encode(char*& start, char* end, const std::array<char, len>& field, Status& status) noexcept {
+  if (status.getStatus() != StatusEnum::PARSING) return;
+  for (const auto& c : field) { _encode(start, end, c, status); if (status.getStatus() != StatusEnum::PARSING) return; }
+}
+
+template <typename U>
+inline void _encode(char*& start, char* end, const std::vector<U>& vec, Status& status) noexcept {
+  if (status.getStatus() != StatusEnum::PARSING) return;
+  for (const auto& e : vec) { _encode(start, end, e, status); if (status.getStatus() != StatusEnum::PARSING) return; }
+}
+{%- endmacro -%}
+
+{%- macro render_members(prefix, obj) -%}
+{%- set var = camel(prefix) -%}
+{%- set firstOptional = [true] -%}
+{%- for member, details in obj.Fields.items() -%}
+  {%- set dtype = yamlData['Fields'][member]['dataType'] -%}
+  {%- if details is string and 'Enum' not in details -%}
+    {%- if 'metaData' in obj and 'hasOptional' in obj.metaData -%}
+  if (group{{obj.metaData.hasOptional}}[static_cast<uint8_t>({{obj.metaData.message}}BitfieldIdx::{{member|upper}})].get{{obj.metaData.message}}Bitfield() & (1 << static_cast<uint8_t>({{obj.metaData.message}}BitIdx::{{member|upper}}))) {
+    {%- else -%}
+      {%- if firstOptional -%}
+  auto bitfields = {{var}}.getGroup{{details}}(); size_t bitfieldIdx = 0; size_t bitIdx = 0;
+        {%- do firstOptional.pop() -%}
+      {%- endif -%}
+  bitfieldIdx = static_cast<uint8_t>({{prefix}}BitfieldIdx::{{member|upper}});
+  bitIdx = static_cast<uint8_t>({{prefix}}BitIdx::{{member|upper}});
+  if (bitfields.size() > bitfieldIdx && (bitfields[bitfieldIdx].get{{prefix}}Bitfield() & (1 << bitIdx))) {
+    {%- endif -%}
+  {%- endif -%}
+
+  {%- if dtype == 'char*' -%}
+  _encode(start, end, {{var}}.get{{member}}(), status);
+  {%- else -%}
+  _encode(start, end, {{var}}.get{{member}}(), status);
+    {%- if details is mapping and 'ParamGroups' in details -%}
+      {%- for group, _ in details.ParamGroups.items() -%}
+        {%- if 'metaData' in yamlData['Groups'][group] and 'hasOptional' in yamlData['Groups'][group]['metaData'] -%}
+  _encode(start, end, {{var}}.getGroup{{group}}(), {{var}}.getGroup{{yamlData['Groups'][group].metaData.hasOptional}}(), status);
+        {%- else -%}
+  _encode(start, end, {{var}}.getGroup{{group}}(), status);
+        {%- endif -%}
+      {%- endfor -%}
+    {%- endif -%}
+  {%- endif -%}
+
+  {%- if details is string and 'Enum' not in details -%}
+  }
+  {%- endif -%}
+{%- endfor -%}
+{%- endmacro -%}
+
+#pragma once
+#include "Msgs.hpp"
+#include "common/status.h"
+#include <type_traits>
+
+template <typename HandlerType>
+class Encoder {
+  {{ render_base() }}
+  {%- for gname, g in yamlData['Groups'].items() -%}
+    {%- if 'metaData' in g and 'hasOptional' in g.metaData -%}
+  inline void _encode(char*& start, char* end, const Group{{gname}}& group{{gname}}, const std::vector<Group{{g.metaData.hasOptional}}>& group{{g.metaData.hasOptional}}, Status& status) noexcept { {{ render_members('Group' + gname, g) }} }
+    {%- else -%}
+  inline void _encode(char*& start, char* end, const Group{{gname}}& group{{gname}}, Status& status) noexcept { {{ render_members('Group' + gname, g) }} }
+    {%- endif -%}
+  {%- endfor -%}
+  {%- for mnameX, m in yamlData['Messages'].items() -%}
+  inline void _encode(char*& start, char* end, const {{mnameX}}& {{camel(mnameX)}}, Status& status) noexcept { {{ render_members(mnameX, m) }} }
+  {%- endfor -%}
+public:
+  template <typename T>
+  void encode(const std::vector<char>& buffer, const T& msg, Status& status) {
+    char* start = const_cast<char*>(buffer.data());
+    char* end = start + buffer.size();
+    HandlerType handler;
+    _encode(start, end, msg, status);
+    if (status.getStatus() == StatusEnum::PARSING) status.updateStatus(StatusEnum::COMPLETE);
+    handler(status);
+  }
+};
+
+

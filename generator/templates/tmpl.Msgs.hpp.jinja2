@@ -1,0 +1,198 @@
+{%- macro camel(s) -%}{{- s[:1].lower() + s[1:] -}}{%- endmacro -%}
+{%- macro mname(s) -%}{{- camel(s) -}}_{%- endmacro -%}
+
+{%- macro render_string_len_enum(fields) -%}
+enum StringLengthsEnum : size_t {
+{%- for name, details in fields.items() -%}
+  {%- if details.dataType == 'char*' -%}
+    {{name|upper}} = {{details.dataLen}},
+  {%- endif -%}
+{%- endfor -%}
+};
+{%- endmacro -%}
+
+{%- macro render_enums() -%}
+{%- for name, details in yamlData['Enums'].items() -%}
+enum {{name}}Enum : {{details.dataType}} {
+{%- for key, value in details.data.items() -%}
+  {{key|upper}} = {{value}}{{ "," if not loop.last else '' }}
+{%- endfor -%}
+};
+{%- endfor -%}
+{%- endmacro -%}
+
+{%- macro render_members(obj) -%}
+{%- for member, details in obj.Fields.items() -%}
+  {%- set dtype = yamlData['Fields'][member]['dataType'] -%}
+  {%- if details is iterable and (details is not string and details is not mapping) -%}
+    public: enum class {{member}}Enum : {{dtype}} {
+      {%- for item in details -%}
+        {%- for k,v in item.items() -%}
+          {%- if dtype == 'char' -%}
+            {{k|upper}} = '{{v}}'{{ "," if not loop.last or not loop.revindex0 else '' }}
+          {%- else -%}
+            {{k|upper}} = {{v}}{{ "," if not loop.last or not loop.revindex0 else '' }}
+          {%- endif -%}
+        {%- endfor -%}
+      {%- endfor -%}
+    }; private: {{member}}Enum {{mname(member)}};
+  {%- elif details is mapping and 'ParamGroups' in details -%}
+    {{dtype}} {{mname(member)}};
+    {%- for group, _ in details.ParamGroups.items() -%}
+    std::vector<Group{{group}}> group{{group}}List_;
+    {%- endfor -%}
+  {%- else -%}
+    {%- if dtype == 'char*' -%}
+    std::array<char, StringLengthsEnum::{{member|upper}}> {{mname(member)}};
+    {%- else -%}
+    {{dtype}} {{mname(member)}}{{ ' = ' + details if (details is string and 'Enum' in details) else '' }};
+    {%- endif -%}
+  {%- endif -%}
+{%- endfor -%}
+{%- endmacro -%}
+
+{%- macro render_accessors(obj, prefix) -%}
+{%- for member, details in obj.Fields.items() -%}
+  {%- set dtype = yamlData['Fields'][member]['dataType'] -%}
+  {%- if details is iterable and (details is not string and details is not mapping) -%}
+  inline const {{member}}Enum& get{{member}}() const noexcept { return {{mname(member)}}; }
+  inline {{member}}Enum& get{{member}}Ref() noexcept { return {{mname(member)}}; }
+  inline void set{{member}}({{member}}Enum v) noexcept { {{mname(member)}} = v; }
+  {%- elif details is mapping and 'ParamGroups' in details -%}
+  inline const {{dtype}}& get{{member}}() const noexcept { return {{mname(member)}}; }
+  inline {{dtype}} get{{member}}Copy() const noexcept { return {{mname(member)}}; }
+    {%- for group, _ in details.ParamGroups.items() -%}
+  inline const std::vector<Group{{group}}>& getGroup{{group}}() const noexcept { return group{{group}}List_; }
+  inline std::vector<Group{{group}}>& getGroup{{group}}Ref() noexcept { return group{{group}}List_; }
+  inline void setGroup{{group}}(Group{{group}}&& item) noexcept { group{{group}}List_.emplace_back(item); ++{{mname(member)}}; }
+    {%- endfor -%}
+  {%- elif dtype == 'char*' -%}
+  inline const std::array<char, StringLengthsEnum::{{member|upper}}>& get{{member}}() const noexcept { return {{mname(member)}}; }
+  inline std::array<char, StringLengthsEnum::{{member|upper}}>& get{{member}}Ref() noexcept { return {{mname(member)}}; }
+  inline void set{{member}}(const char* s) noexcept { size_t n = std::min<size_t>(StringLengthsEnum::{{member|upper}}, std::strlen(s)); std::memcpy({{mname(member)}}.data(), s, n); for(size_t i=n;i<StringLengthsEnum::{{member|upper}};++i) {{mname(member)}}[i]=0; }
+  {%- else -%}
+  inline const {{dtype}}& get{{member}}() const noexcept { return {{mname(member)}}; }
+  inline {{dtype}}& get{{member}}Ref() noexcept { return {{mname(member)}}; }
+  inline void set{{member}}({{dtype}} v) noexcept { {{mname(member)}} = v; }
+  {%- endif -%}
+{%- endfor -%}
+{%- endmacro -%}
+
+{%- macro render_ctor(prefix, obj) -%}
+{{prefix}}() = default;
+{%- set args = [] -%}
+{%- set inits = [] -%}
+{%- for member, details in obj.Fields.items() -%}
+  {%- set dtype = yamlData['Fields'][member]['dataType'] -%}
+  {%- if details is iterable and (details is not string and details is not mapping) -%}
+    {%- do args.append(member + 'Enum ' + camel(member)) -%}
+    {%- do inits.append(mname(member) + '(' + camel(member) + ')') -%}
+  {%- elif details is mapping and 'ParamGroups' in details -%}
+    {%- do inits.append(mname(member) + '(0)') -%}
+  {%- elif dtype == 'char*' -%}
+    {%- do args.append('const char* ' + camel(member)) -%}
+    {%- do inits.append(mname(member) + '()') -%}
+  {%- else -%}
+    {%- do args.append(dtype + ' ' + camel(member)) -%}
+    {%- do inits.append(mname(member) + '(' + camel(member) + ')') -%}
+  {%- endif -%}
+{%- endfor -%}
+{{prefix}}({{ args|join(', ') }}) : {{ inits|join(', ') }} {}
+{%- endmacro -%}
+
+#pragma once
+#include <array>
+#include <vector>
+#include <unordered_map>
+#include <cstdint>
+#include <cstring>
+
+{{ render_string_len_enum(yamlData['Fields']) }}
+{{ render_enums() }}
+{%- if 'Optionals' in yamlData -%}
+  {%- for message, groups in yamlData['Optionals'].items() -%}
+enum class {{message}}BitfieldIdx : uint8_t {
+  {%- for idx, options in groups.items() -%}
+    {%- for opt, _ in options.items() -%}
+  {{opt|upper}} = {{idx}},
+    {%- endfor -%}
+  {%- endfor -%}
+};
+enum class {{message}}BitIdx : uint8_t {
+  {%- for idx, options in groups.items() -%}
+    {%- for opt, _ in options.items() -%}
+  {{opt|upper}} = {{loop.index0}},
+    {%- endfor -%}
+  {%- endfor -%}
+};
+  {%- endfor -%}
+{%- endif -%}
+
+{%- macro render_groups(groups) -%}
+{%- for name, g in groups.items() -%}
+class Group{{name}} {
+  {{ render_members(g) }}
+public:
+  {{ render_ctor('Group' + name, g) }}
+  {{ render_accessors(g, 'Group' + name) }}
+};
+{%- endfor -%}
+{%- endmacro -%}
+
+{{ render_groups(yamlData['Groups']) }}
+
+{# Emit enum option maps for constrained fields in groups #}
+{%- for gname, g in yamlData['Groups'].items() -%}
+  {%- for member, details in g.Fields.items() -%}
+    {%- set dtype = yamlData['Fields'][member]['dataType'] -%}
+    {%- if details is iterable and (details is not string and details is not mapping) -%}
+inline const std::unordered_map<{{ dtype }}, Group{{gname}}::{{member}}Enum> {{ camel(member) }}EnumOptions = {
+  {%- for item in details -%}
+    {%- for k,v in item.items() -%}
+      {%- if dtype == 'char' -%}
+  { '{{v}}', Group{{gname}}::{{member}}Enum::{{k|upper}} },
+      {%- else -%}
+  { {{v}}, Group{{gname}}::{{member}}Enum::{{k|upper}} },
+      {%- endif -%}
+    {%- endfor -%}
+  {%- endfor -%}
+};
+    {%- endif -%}
+  {%- endfor -%}
+{%- endfor -%}
+
+{%- macro render_messages(msgs) -%}
+{%- for name, m in msgs.items() -%}
+class {{name}} {
+  {{ render_members(m) }}
+public:
+  {{ render_ctor(name, m) }}
+  {{ render_accessors(m, name) }}
+};
+\n
+{%- endfor -%}
+{%- endmacro -%}
+
+{{ render_messages(yamlData['Messages']) }}
+
+{# Emit enum option maps for constrained fields in messages #}
+{%- for mname, m in yamlData['Messages'].items() -%}
+  {%- for member, details in m.Fields.items() -%}
+    {%- set dtype = yamlData['Fields'][member]['dataType'] -%}
+    {%- if details is iterable and (details is not string and details is not mapping) -%}
+inline const std::unordered_map<{{ dtype }}, {{mname}}::{{member}}Enum> {{ camel(member) }}EnumOptions = {
+  {%- for item in details -%}
+    {%- for k,v in item.items() -%}
+      {%- if dtype == 'char' -%}
+  { '{{v}}', {{mname}}::{{member}}Enum::{{k|upper}} },
+      {%- else -%}
+  { {{v}}, {{mname}}::{{member}}Enum::{{k|upper}} },
+      {%- endif -%}
+    {%- endfor -%}
+  {%- endfor -%}
+};
+    {%- endif -%}
+  {%- endfor -%}
+{%- endfor -%}
+
+
